@@ -1,0 +1,6 @@
+Runtime:
+* Go standard library — BSD-style license; GO-LICENSE.txt.
+* go.bug.st/serial v1.8.0 — vendor/go.bug.st/serial/LICENSE.
+* golang.org/x/sys v0.43.0 — vendor/golang.org/x/sys/LICENSE.
+Build-only:
+* github.com/tc-hib/go-winres v0.3.3 — resource compiler; separate project license. It is not redistributed in the application.

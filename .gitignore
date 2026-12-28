@@ -1,0 +1,5 @@
+/dist/
+/ModbusSimulator.exe
+/ModbusSimulator-tests.exe
+/ModbusSimulator-linux-amd64
+*.log
