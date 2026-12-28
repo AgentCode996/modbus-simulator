@@ -35,6 +35,7 @@ type App struct {
 	token, host string
 	stop        chan struct{}
 	once        sync.Once
+	pages       pageTracker
 	timerCancel context.CancelFunc
 	timerDone   chan struct{}
 	timerState  string
@@ -131,9 +132,18 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", 403)
 		return
 	}
+	select {
+	case <-a.stop:
+		http.Error(w, "application exiting", http.StatusServiceUnavailable)
+		return
+	default:
+	}
 	p := r.URL.Path
 	if r.Method == "GET" {
 		switch p {
+		case "/api/page":
+			a.pageConnection(w, r)
+			return
 		case "/api/update/check":
 			v, _, e := latestRelease(r.Context(), updateClient(), version)
 			respond(w, v, e)
@@ -274,7 +284,7 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		a.mu.Unlock()
 	case "/api/exit":
-		a.once.Do(func() { close(a.stop) })
+		a.requestStop()
 	default:
 		http.Error(w, "not found", 404)
 		return
@@ -282,7 +292,7 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 	respond(w, ok, e)
 }
 
-// Timer runs in the service, so closing the dashboard does not suspend it.
+// Timer runs in the service and is stopped during application shutdown.
 func (a *App) savePreference(auto bool) error {
 	if a.prefPath == "" {
 		return fmt.Errorf("无法确定设置目录")
@@ -362,6 +372,7 @@ func launch(url string) error {
 }
 func main() {
 	headless := flag.Bool("headless", false, "不自动打开浏览器")
+	exitWithPage := flag.Bool("exit-with-page", false, "无界面模式也跟随网页生命周期（用于验收）")
 	addr := flag.String("ui", "127.0.0.1:0", "本地管理界面地址（仅回环）")
 	flag.Parse()
 	if h, _, e := net.SplitHostPort(*addr); e != nil || h != "127.0.0.1" {
@@ -375,6 +386,9 @@ func main() {
 	app.host = l.Addr().String()
 	srv := &http.Server{Handler: http.HandlerFunc(app.serve), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	url := "http://" + app.host + "/#" + app.token
+	if !*headless || *exitWithPage {
+		go app.watchPages()
+	}
 	if *headless {
 		fmt.Println(url)
 	} else {
@@ -388,16 +402,16 @@ func main() {
 	go func() {
 		if e := srv.Serve(l); e != nil && !strings.Contains(e.Error(), "Server closed") {
 			log.Print(e)
-			app.once.Do(func() { close(app.stop) })
+			app.requestStop()
 		}
 	}()
 	<-app.stop
 	time.Sleep(150 * time.Millisecond)
+	_ = srv.Close()
 	app.mu.Lock()
 	app.stopTimer()
 	if app.session != nil {
 		app.session.stop()
 	}
 	app.mu.Unlock()
-	srv.Close()
 }

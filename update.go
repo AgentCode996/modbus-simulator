@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const version = "1.0.2"
+const version = "1.0.3"
 const repoURL = "https://github.com/AgentCode996/modbus-simulator"
 const latestURL = "https://api.github.com/repos/AgentCode996/modbus-simulator/releases/latest"
 const maxUpdateBytes = 64 * 1024 * 1024

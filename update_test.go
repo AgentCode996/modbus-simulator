@@ -31,7 +31,7 @@ func TestVersionCompare(t *testing.T) {
 }
 func fixture(b []byte) githubRelease {
 	sum := sha256.Sum256(b)
-	tag := "v1.0.3"
+	tag := "v1.0.4"
 	name := "ModbusStudio-" + tag + "-Windows-x64.zip"
 	return githubRelease{Tag: tag, Body: "中文更新说明", Assets: []releaseAsset{{Name: name, URL: repoURL + "/releases/download/" + tag + "/" + name, Digest: "sha256:" + hex.EncodeToString(sum[:]), Size: int64(len(b)), State: "uploaded"}}}
 }
@@ -39,10 +39,10 @@ func TestReleaseValidation(t *testing.T) {
 	b := []byte("fake zip")
 	r := fixture(b)
 	v, a, e := validateRelease(r, version)
-	if e != nil || !v.Available || v.Latest != "1.0.3" || a.Name != v.Asset {
+	if e != nil || !v.Available || v.Latest != "1.0.4" || a.Name != v.Asset {
 		t.Fatal(v, a, e)
 	}
-	v, _, e = validateRelease(r, "1.0.3")
+	v, _, e = validateRelease(r, "1.0.4")
 	if e != nil || v.Available {
 		t.Fatal(v, e)
 	}
@@ -75,16 +75,16 @@ func TestVerifiedDownload(t *testing.T) {
 	data := []byte("synthetic zip bytes")
 	r := fixture(data)
 	a := r.Assets[0]
-	v, b, e := verifiedDownload(context.Background(), mockClient(r, data), "1.0.3", a.Digest)
+	v, b, e := verifiedDownload(context.Background(), mockClient(r, data), "1.0.4", a.Digest)
 	if e != nil || !bytes.Equal(data, b) || !v.Available {
 		t.Fatal(v, b, e)
 	}
 	for _, data2 := range [][]byte{[]byte("different bytes!!!"), append(bytes.Clone(data), 0), data[:2]} {
-		if _, b, e := verifiedDownload(context.Background(), mockClient(r, data2), "1.0.3", a.Digest); e == nil || b != nil {
+		if _, b, e := verifiedDownload(context.Background(), mockClient(r, data2), "1.0.4", a.Digest); e == nil || b != nil {
 			t.Fatal("corrupt download accepted")
 		}
 	}
-	for _, expected := range []string{"1.0.1", "1.0.4"} {
+	for _, expected := range []string{"1.0.1", "1.0.5"} {
 		if _, _, e := verifiedDownload(context.Background(), mockClient(r, data), expected, a.Digest); e == nil {
 			t.Fatal("unconfirmed version accepted")
 		}
@@ -143,7 +143,7 @@ func TestOfficialManifestFallback(t *testing.T) {
 			}
 			return &http.Response{StatusCode: status, Header: hd, Body: io.NopCloser(bytes.NewReader(b)), Request: req}, nil
 		}), CheckRedirect: func(r *http.Request, via []*http.Request) error { return nil }}
-		v, b, e := verifiedDownload(context.Background(), c, "1.0.3", a.Digest)
+		v, b, e := verifiedDownload(context.Background(), c, "1.0.4", a.Digest)
 		if bad {
 			if e == nil || b != nil {
 				t.Fatal("bad manifest accepted")
