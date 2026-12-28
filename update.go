@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const version = "1.0.1"
+const version = "1.0.2"
 const repoURL = "https://github.com/AgentCode996/modbus-simulator"
 const latestURL = "https://api.github.com/repos/AgentCode996/modbus-simulator/releases/latest"
 const maxUpdateBytes = 64 * 1024 * 1024
@@ -166,9 +166,92 @@ func requestUpdate(ctx context.Context, c *http.Client, address string) (*http.R
 	}
 	return res, nil
 }
+
+// The official /releases/latest shortcut is public and avoids consuming REST API
+// requests when the installed build is already current. If the API is rate-limited,
+// use the same release's author-published manifest, not an external mirror.
+func latestTag(ctx context.Context, c *http.Client) (string, error) {
+	clone := *c
+	clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	r, e := http.NewRequestWithContext(ctx, "GET", repoURL+"/releases/latest", nil)
+	if e != nil {
+		return "", e
+	}
+	r.Header.Set("User-Agent", "ModbusStudio/"+version)
+	res, e := clone.Do(r)
+	if e != nil {
+		return "", e
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 301 && res.StatusCode != 302 && res.StatusCode != 303 && res.StatusCode != 307 && res.StatusCode != 308 {
+		return "", fmt.Errorf("正式发行页返回 HTTP %d", res.StatusCode)
+	}
+	dest, e := res.Location()
+	if e != nil || !allowedUpdateHost(dest) || dest.Hostname() != "github.com" || dest.RawQuery != "" || dest.Fragment != "" {
+		return "", fmt.Errorf("正式发行页重定向无效")
+	}
+	prefix := repoURL + "/releases/tag/"
+	if !strings.HasPrefix(dest.String(), prefix) {
+		return "", fmt.Errorf("正式发行页不属于本项目")
+	}
+	tag := strings.TrimPrefix(dest.String(), prefix)
+	if !strings.HasPrefix(tag, "v") {
+		return "", fmt.Errorf("非正式标签")
+	}
+	if _, e = versionParts(tag); e != nil {
+		return "", e
+	}
+	return tag, nil
+}
+
+type UpdateManifest struct {
+	Schema int    `json:"schema"`
+	Tag    string `json:"tag"`
+	Name   string `json:"name"`
+	Size   int64  `json:"size"`
+	Digest string `json:"digest"`
+}
+
+func manifestRelease(ctx context.Context, c *http.Client, tag, current string) (UpdateInfo, releaseAsset, error) {
+	if !strings.HasPrefix(tag, "v") {
+		return UpdateInfo{}, releaseAsset{}, fmt.Errorf("非正式标签")
+	}
+	if _, e := versionParts(tag); e != nil {
+		return UpdateInfo{}, releaseAsset{}, e
+	}
+	url := repoURL + "/releases/download/" + tag + "/update.json"
+	res, e := requestUpdate(ctx, c, url)
+	if e != nil {
+		return UpdateInfo{}, releaseAsset{}, fmt.Errorf("无法取得官方校验清单：%w", e)
+	}
+	defer res.Body.Close()
+	b, e := io.ReadAll(io.LimitReader(res.Body, 65537))
+	if e != nil || len(b) > 65536 {
+		return UpdateInfo{}, releaseAsset{}, fmt.Errorf("校验清单过大或无法读取")
+	}
+	var m UpdateManifest
+	if e = json.Unmarshal(b, &m); e != nil || m.Schema != 1 || m.Tag != tag {
+		return UpdateInfo{}, releaseAsset{}, fmt.Errorf("官方校验清单格式或版本无效")
+	}
+	r := githubRelease{Tag: tag, Body: "GitHub REST 接口暂不可用，已通过官方发行页获取校验清单。完整更新说明见发行记录。", Assets: []releaseAsset{{Name: m.Name, URL: repoURL + "/releases/download/" + tag + "/" + m.Name, Digest: m.Digest, Size: m.Size, State: "uploaded"}}}
+	return validateRelease(r, current)
+}
 func latestRelease(ctx context.Context, c *http.Client, current string) (UpdateInfo, releaseAsset, error) {
+	tag, tagErr := latestTag(ctx, c)
+	if tagErr == nil {
+		cmp, e := compareVersion(tag, current)
+		if e != nil {
+			return UpdateInfo{}, releaseAsset{}, e
+		}
+		if cmp <= 0 {
+			return validateRelease(githubRelease{Tag: tag}, current)
+		}
+	}
 	res, e := requestUpdate(ctx, c, latestURL)
 	if e != nil {
+		if tagErr == nil {
+			return manifestRelease(ctx, c, tag, current)
+		}
 		return UpdateInfo{}, releaseAsset{}, e
 	}
 	defer res.Body.Close()

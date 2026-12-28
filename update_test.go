@@ -31,7 +31,7 @@ func TestVersionCompare(t *testing.T) {
 }
 func fixture(b []byte) githubRelease {
 	sum := sha256.Sum256(b)
-	tag := "v1.0.2"
+	tag := "v1.0.3"
 	name := "ModbusStudio-" + tag + "-Windows-x64.zip"
 	return githubRelease{Tag: tag, Body: "中文更新说明", Assets: []releaseAsset{{Name: name, URL: repoURL + "/releases/download/" + tag + "/" + name, Digest: "sha256:" + hex.EncodeToString(sum[:]), Size: int64(len(b)), State: "uploaded"}}}
 }
@@ -39,10 +39,10 @@ func TestReleaseValidation(t *testing.T) {
 	b := []byte("fake zip")
 	r := fixture(b)
 	v, a, e := validateRelease(r, version)
-	if e != nil || !v.Available || v.Latest != "1.0.2" || a.Name != v.Asset {
+	if e != nil || !v.Available || v.Latest != "1.0.3" || a.Name != v.Asset {
 		t.Fatal(v, a, e)
 	}
-	v, _, e = validateRelease(r, "1.0.2")
+	v, _, e = validateRelease(r, "1.0.3")
 	if e != nil || v.Available {
 		t.Fatal(v, e)
 	}
@@ -75,16 +75,16 @@ func TestVerifiedDownload(t *testing.T) {
 	data := []byte("synthetic zip bytes")
 	r := fixture(data)
 	a := r.Assets[0]
-	v, b, e := verifiedDownload(context.Background(), mockClient(r, data), "1.0.2", a.Digest)
+	v, b, e := verifiedDownload(context.Background(), mockClient(r, data), "1.0.3", a.Digest)
 	if e != nil || !bytes.Equal(data, b) || !v.Available {
 		t.Fatal(v, b, e)
 	}
 	for _, data2 := range [][]byte{[]byte("different bytes!!!"), append(bytes.Clone(data), 0), data[:2]} {
-		if _, b, e := verifiedDownload(context.Background(), mockClient(r, data2), "1.0.2", a.Digest); e == nil || b != nil {
+		if _, b, e := verifiedDownload(context.Background(), mockClient(r, data2), "1.0.3", a.Digest); e == nil || b != nil {
 			t.Fatal("corrupt download accepted")
 		}
 	}
-	for _, expected := range []string{"1.0.1", "1.0.3"} {
+	for _, expected := range []string{"1.0.1", "1.0.4"} {
 		if _, _, e := verifiedDownload(context.Background(), mockClient(r, data), expected, a.Digest); e == nil {
 			t.Fatal("unconfirmed version accepted")
 		}
@@ -112,5 +112,60 @@ func TestPreference(t *testing.T) {
 	}
 	if e := a.savePreference(true); e != nil || !a.autoUpdate {
 		t.Fatal(e)
+	}
+}
+
+func TestOfficialManifestFallback(t *testing.T) {
+	data := []byte("verified official asset")
+	rel := fixture(data)
+	a := rel.Assets[0]
+	for _, bad := range []bool{false, true} {
+		c := &http.Client{Transport: roundFunc(func(req *http.Request) (*http.Response, error) {
+			status := 200
+			hd := make(http.Header)
+			var b []byte
+			switch req.URL.String() {
+			case repoURL + "/releases/latest":
+				status = 302
+				hd.Set("Location", repoURL+"/releases/tag/"+rel.Tag)
+			case latestURL:
+				status = 403
+			case repoURL + "/releases/download/" + rel.Tag + "/update.json":
+				m := UpdateManifest{1, rel.Tag, a.Name, a.Size, a.Digest}
+				if bad {
+					m.Digest = "sha256:bad"
+				}
+				b, _ = json.Marshal(m)
+			case a.URL:
+				b = data
+			default:
+				status = 404
+			}
+			return &http.Response{StatusCode: status, Header: hd, Body: io.NopCloser(bytes.NewReader(b)), Request: req}, nil
+		}), CheckRedirect: func(r *http.Request, via []*http.Request) error { return nil }}
+		v, b, e := verifiedDownload(context.Background(), c, "1.0.3", a.Digest)
+		if bad {
+			if e == nil || b != nil {
+				t.Fatal("bad manifest accepted")
+			}
+		} else if e != nil || !bytes.Equal(b, data) || !v.Available {
+			t.Fatal(v, b, e)
+		}
+	}
+}
+func TestCurrentReleaseNoAPI(t *testing.T) {
+	requests := 0
+	c := &http.Client{Transport: roundFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		if req.URL.String() != repoURL+"/releases/latest" {
+			t.Fatal("unexpected request", req.URL)
+		}
+		h := make(http.Header)
+		h.Set("Location", repoURL+"/releases/tag/v"+version)
+		return &http.Response{StatusCode: 302, Header: h, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+	})}
+	v, _, e := latestRelease(context.Background(), c, version)
+	if e != nil || v.Available || v.Latest != version || requests != 1 {
+		t.Fatal(v, e, requests)
 	}
 }
