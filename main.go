@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -37,6 +38,8 @@ type App struct {
 	timerCancel context.CancelFunc
 	timerDone   chan struct{}
 	timerState  string
+	autoUpdate  bool
+	prefPath    string
 }
 
 func defaultConfig() Config {
@@ -47,7 +50,19 @@ func newApp() *App {
 	if _, e := rand.Read(b); e != nil {
 		panic(e)
 	}
-	return &App{store: newStore(), cfg: defaultConfig(), token: hex.EncodeToString(b), stop: make(chan struct{})}
+	a := &App{store: newStore(), cfg: defaultConfig(), token: hex.EncodeToString(b), stop: make(chan struct{}), autoUpdate: true}
+	if d, e := os.UserConfigDir(); e == nil {
+		a.prefPath = filepath.Join(d, "ModbusStudio", "update.json")
+		if raw, e := os.ReadFile(a.prefPath); e == nil && len(raw) < 4096 {
+			var v struct {
+				Auto bool `json:"auto"`
+			}
+			if json.Unmarshal(raw, &v) == nil {
+				a.autoUpdate = v.Auto
+			}
+		}
+	}
+	return a
 }
 func respond(w http.ResponseWriter, data any, err error) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -83,7 +98,7 @@ func (a *App) ids() []int {
 func (a *App) info() map[string]any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	m := map[string]any{"running": false, "config": a.cfg, "units": a.ids(), "online": 0, "rx": 0, "tx": 0, "errors": 0, "logs": []LogEntry{}, "timer": a.timerState}
+	m := map[string]any{"version": version, "autoUpdate": a.autoUpdate, "running": false, "config": a.cfg, "units": a.ids(), "online": 0, "rx": 0, "tx": 0, "errors": 0, "logs": []LogEntry{}, "timer": a.timerState}
 	if s := a.session; s != nil {
 		m["running"] = !s.stopped.Load()
 		m["endpoint"] = s.endpoint
@@ -119,6 +134,10 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	if r.Method == "GET" {
 		switch p {
+		case "/api/update/check":
+			v, _, e := latestRelease(r.Context(), updateClient(), version)
+			respond(w, v, e)
+			return
 		case "/api/status":
 			respond(w, a.info(), nil)
 			return
@@ -138,6 +157,34 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 	ok := map[string]bool{"ok": true}
 	var e error
 	switch p {
+	case "/api/update/preference":
+		var v struct {
+			Auto bool `json:"auto"`
+		}
+		if e = parse(w, r, &v); e == nil {
+			a.mu.Lock()
+			e = a.savePreference(v.Auto)
+			a.mu.Unlock()
+		}
+	case "/api/update/download":
+		var q struct {
+			Latest string `json:"latest"`
+			Digest string `json:"digest"`
+		}
+		if e = parse(w, r, &q); e != nil {
+			respond(w, nil, e)
+			return
+		}
+		v, b, e := verifiedDownload(r.Context(), updateClient(), q.Latest, q.Digest)
+		if e != nil {
+			respond(w, nil, e)
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", "attachment; filename="+v.Asset)
+		w.Header().Set("Content-Length", fmt.Sprint(len(b)))
+		_, _ = w.Write(b)
+		return
 	case "/api/start":
 		var c Config
 		if e = parse(w, r, &c); e == nil {
@@ -236,6 +283,32 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 // Timer runs in the service, so closing the dashboard does not suspend it.
+func (a *App) savePreference(auto bool) error {
+	if a.prefPath == "" {
+		return fmt.Errorf("无法确定设置目录")
+	}
+	if e := os.MkdirAll(filepath.Dir(a.prefPath), 0700); e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(filepath.Dir(a.prefPath), "update-*.tmp")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	enc := json.NewEncoder(f)
+	if e = enc.Encode(map[string]bool{"auto": auto}); e != nil {
+		f.Close()
+		return e
+	}
+	if e = f.Close(); e != nil {
+		return e
+	}
+	if e = os.Rename(f.Name(), a.prefPath); e != nil {
+		return e
+	}
+	a.autoUpdate = auto
+	return nil
+}
 func (a *App) startTimer(q ValueRequest, ms int) error {
 	if a.timerCancel != nil {
 		return fmt.Errorf("定时写入已运行")
@@ -300,7 +373,7 @@ func main() {
 	}
 	app := newApp()
 	app.host = l.Addr().String()
-	srv := &http.Server{Handler: http.HandlerFunc(app.serve), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	srv := &http.Server{Handler: http.HandlerFunc(app.serve), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	url := "http://" + app.host + "/#" + app.token
 	if *headless {
 		fmt.Println(url)

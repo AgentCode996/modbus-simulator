@@ -1,4 +1,4 @@
-# Modbus Studio 1.0.0（模拟服务器）
+# Modbus Studio 1.0.1（模拟服务器）
 Windows x64 便携版，程序独立运行；界面在默认浏览器打开，仅使用 127.0.0.1 本地管理端口，不需要 Python、Java 或联网。关闭标签页不会结束模拟服务器；使用界面右上角“退出程序”结束服务。若关掉页面后找不到原标签页，可在浏览器历史中打开原本的本地地址，或用任务管理器结束 ModbusSimulator.exe。程序未做数字签名，只有在核对来源和 SHA256 校验值后运行。
 
 ## 三步开始
@@ -37,12 +37,16 @@ Windows x64 便携版，程序独立运行；界面在默认浏览器打开，�
 ## 模拟功能
 表格快速修改、分页、实时监视、服务端定时写入（100 ms–1 小时，重复写固定值；切换从站、导入或启动新监听时停止定时写）、运行日志最近 300 条；导出/导入 JSON 保存所有非零值和站号。关闭程序前如需保存请导出。导入须先停止监听；从站删除会丢弃其模拟数据。可通过“应用从站地址”先配置并编辑多个从站。UDP 和串口无 TCP 在线连接数。
 
+## 版本与升级
+在 EXE 属性“详细信息”以及应用顶栏显示当前版本；默认启动检查正式 GitHub Releases，可在检查更新面板关闭自动检查。检查只查询公开发行信息，不上传模拟数据、设备地址或账号。发现较新的正式版本后，经你确认才下载；严格核对该版本对应的官方 ZIP 文件长度和 SHA-256。下载后请先导出数据、退出当前版本，再解压新版运行；不会自动运行下载文件或覆盖旧程序。旧版可保留作为回退。
+官方发布源：https://github.com/AgentCode996/modbus-simulator/releases
+
 ## 编译和测试
-参考 [Modbus 官方协议文档](https://www.modbus.org/modbus-specifications)。源码使用 Go，串口依赖 github.com/bugst/go-serial；版本固定在 go.mod/go.sum。
+参考 [Modbus 官方协议文档](https://www.modbus.org/modbus-specifications)。源码采用 PolyForm Noncommercial 1.0.0；商业用途须通过 GitHub 取得授权。第三方许可见 NOTICE 与 THIRD-PARTY.txt。源码使用 Go，串口依赖 github.com/bugst/go-serial；版本固定在 go.mod/go.sum。
 ```sh
-go test -v ./...
+go test -mod=vendor -v ./...
 go vet ./...
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags="-s -w -H windowsgui" -o ModbusSimulator.exe .
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=vendor -buildvcs=false -trimpath -ldflags="-s -w -H windowsgui" -o ModbusSimulator.exe .
 go build -buildvcs=false -o ../dist/ModbusSimulator-linux-amd64 .
 python3 integration.py ../dist/ModbusSimulator-linux-amd64
 ```
